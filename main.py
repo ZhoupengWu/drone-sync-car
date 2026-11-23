@@ -22,6 +22,7 @@ MAX_AUTO_SPEED = 35  # limite di velocità in modalità auto (0-100)
 KP_YAW = 60  # rotazione per centrare il marker in orizzontale
 KP_UD = 50  # su/giù per centrare il marker in verticale
 KP_FWD = 60  # avanti/indietro per mantenere la distanza
+MARKER_1_TURN_ANGLE = 90  # gradi di rotazione verso destra al rilevamento del marker 1
 DEADZONE = 0.08  # errori più piccoli di così vengono ignorati
 
 app = Flask(__name__)
@@ -37,7 +38,8 @@ state = {
     "target_id": None,
     "area_target": None,
     "info": None,
-    "command": [0, 0, 0, 0]
+    "command": [0, 0, 0, 0],
+    "marker_1_turn_done": False,
 }
 latest_jpeg = None
 
@@ -71,6 +73,7 @@ def stop_auto():
     with state_lock:
         state["auto"] = False
         state["command"] = [0, 0, 0, 0]
+        state["marker_1_turn_done"] = False
 
         try:
             tello.send_rc_control(0, 0, 0, 0)
@@ -103,15 +106,30 @@ def vision_loop():
                 state["info"] = info
                 auto = state["auto"]
 
-                if auto and info:
-                    command = compute_command(info, state["area_target"])
+                if info and info["id"] == 1:
+                    if tello.is_flying and not state["marker_1_turn_done"]:
+                        state["marker_1_turn_done"] = True
+                        should_turn_right = True
+                    else:
+                        should_turn_right = False
+                    command = (0, 0, 0, 0)
                 else:
+                    should_turn_right = False
+                    if info is None or info["id"] != 1:
+                        state["marker_1_turn_done"] = False
+
+                if auto and info and info["id"] != 1:
+                    command = compute_command(info, state["area_target"])
+                elif not (auto and info and info["id"] == 1):
                     command = (0, 0, 0, 0)
 
                 state["command"] = list(command)
 
                 if auto and tello.is_flying:
                     tello.send_rc_control(*command)
+
+                if should_turn_right:
+                    tello.rotate_clockwise(MARKER_1_TURN_ANGLE)
 
             h, w = frame.shape[:2]
             cv2.drawMarker(frame, (w // 2, h // 2), (0, 255, 0), cv2.MARKER_CROSS, 24, 2)
@@ -228,6 +246,7 @@ def set_auto():
     if data.get("enabled"):
         with state_lock:
             state["auto"] = True
+            state["marker_1_turn_done"] = False
     else:
         stop_auto()
 
