@@ -23,7 +23,7 @@ KP_YAW = 60  # rotazione per centrare il marker in orizzontale
 KP_UD = 50  # su/giù per centrare il marker in verticale
 KP_FWD = 60  # avanti/indietro per mantenere la distanza
 MARKER_1_TURN_ANGLE = 90  # gradi di rotazione verso destra al rilevamento del marker 1
-MARKER_2_TURN_ANGLE = 90 
+MARKER_2_TURN_ANGLE = -90
 DEADZONE = 0.08  # errori più piccoli di così vengono ignorati
 
 app = Flask(__name__)
@@ -99,6 +99,7 @@ def vision_loop():
                 continue
 
             frame = cv2.cvtColor(frameReader.frame, cv2.COLOR_RGB2BGR)
+            frame = cv2.flip(frame, 1)
 
             with state_lock:
                 target_id = state["target_id"]
@@ -115,23 +116,29 @@ def vision_loop():
                         should_turn_right = True
                     else:
                         should_turn_right = False
-                    command = (0, 0, 0, 0)
 
-                #Mark 2 (Sinistra)
-                elif (info and info["id"]==2):
+                    command = (0, 0, 0, 0)
+                elif info and info["id"] == 2:
                     if tello.is_flying and not state["marker_2_turn_done"]:
                         state["marker_2_turn_done"] = True
                         should_turn_left = True
+                    else:
+                        should_turn_left = False
 
+                    command = (0, 0, 0, 0)
                 else:
                     should_turn_right = False
                     should_turn_left = False
+
                     if info is None or info["id"] != 1:
                         state["marker_1_turn_done"] = False
 
-                if auto and info and info["id"] != 1 or auto and info and info["id"] != 2:
+                    if info is None or info["id"] != 2:
+                        state["marker_2_turn_done"] = False
+
+                if (auto and info and info["id"] != 1) or (auto and info and info["id"] != 2):
                     command = compute_command(info, state["area_target"])
-                elif not (auto and info and info["id"] == 1):
+                elif not (auto and info and info["id"] == (1, 2)):
                     command = (0, 0, 0, 0)
 
                 state["command"] = list(command)
@@ -141,7 +148,8 @@ def vision_loop():
 
                 if should_turn_right:
                     tello.rotate_clockwise(MARKER_1_TURN_ANGLE)
-                elif should_turn_left:
+
+                if should_turn_left:
                     tello.rotate_clockwise(MARKER_2_TURN_ANGLE)
 
             h, w = frame.shape[:2]
