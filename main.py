@@ -23,7 +23,18 @@ KP_YAW = 60  # rotazione per centrare il marker in orizzontale
 KP_UD = 50  # su/giù per centrare il marker in verticale
 KP_FWD = 60  # avanti/indietro per mantenere la distanza
 MARKER_1_TURN_ANGLE = 90  # gradi di rotazione verso destra al rilevamento del marker 1
-MARKER_2_TURN_ANGLE = -90
+MARKER_2_TURN_ANGLE = 90  # gradi di rotazione verso sinistra al rilevamento del marker 2
+MARKER_CONFIRM_FRAMES = 5  # frame consecutivi con il marker visibile prima di agire
+MARKER_REARM_SECONDS = (
+    1.5  # il marker deve sparire per questo tempo prima di poter agire di nuovo
+)
+FLIP_VIDEO = True  # specchia il video prima del rilevamento: lascialo True solo se il video è davvero specchiato
+
+# Azioni dei marker: id -> (direzione, gradi, nome)
+MARKER_ACTIONS = {
+    1: ("cw", MARKER_1_TURN_ANGLE, "destra"),
+    2: ("ccw", MARKER_2_TURN_ANGLE, "sinistra"),
+}
 DEADZONE = 0.08  # errori più piccoli di così vengono ignorati
 
 app = Flask(__name__)
@@ -40,8 +51,7 @@ state = {
     "area_target": None,
     "info": None,
     "command": [0, 0, 0, 0],
-    "marker_1_turn_done": False,
-    "marker_2_turn_done": False,
+    "turning": False,  # rotazione in corso (comando bloccante, eseguito in un thread)
 }
 latest_jpeg = None
 
@@ -59,7 +69,9 @@ def compute_command(info, area_target):
     """Ritorna (leftRight, forwardBack, upDown, yaw) per centrare il marker."""
 
     yaw = limit(KP_YAW * deadzone(info["err_x"]))
-    up_down = limit(-KP_UD * deadzone(info["err_y"]))  # y dell'immagine cresce verso il basso
+    up_down = limit(
+        -KP_UD * deadzone(info["err_y"])
+    )  # y dell'immagine cresce verso il basso
 
     forward_back = 0
     if area_target:
@@ -75,13 +87,26 @@ def stop_auto():
     with state_lock:
         state["auto"] = False
         state["command"] = [0, 0, 0, 0]
-        state["marker_1_turn_done"] = False
-        state["marker_2_turn_done"] = False
 
         try:
             tello.send_rc_control(0, 0, 0, 0)
         except Exception as exc:
             print("Errore stop:", exc)
+
+def turn(direzione, gradi):
+    """Ruota il drone. Il comando è bloccante, quindi gira in un thread a parte."""
+
+    try:
+        with lock:
+            if direzione == "cw":
+                tello.rotate_clockwise(gradi)
+            else:
+                tello.rotate_counter_clockwise(gradi)
+    except Exception as exc:
+        print("Errore rotazione:", exc)
+    finally:
+        with state_lock:
+            state["turning"] = False
 
 def openBrowser():
     time.sleep(5)
@@ -92,6 +117,11 @@ def vision_loop():
 
     global latest_jpeg
 
+    # debounce delle azioni: un marker deve essere visto per più frame di fila
+    seen_frames = {i: 0 for i in MARKER_ACTIONS}
+    last_seen = {i: 0.0 for i in MARKER_ACTIONS}
+    armed = {i: True for i in MARKER_ACTIONS}
+
     while True:
         try:
             if frameReader is None or frameReader.frame is None:
@@ -99,61 +129,67 @@ def vision_loop():
                 continue
 
             frame = cv2.cvtColor(frameReader.frame, cv2.COLOR_RGB2BGR)
-            frame = cv2.flip(frame, 1)
+
+            if FLIP_VIDEO:
+                frame = cv2.flip(frame, 1)
 
             with state_lock:
                 target_id = state["target_id"]
 
-            frame, info = marker.detect(frame, target_id)
+            # i marker delle azioni non sono bersagli da inseguire
+            frame, info = marker.detect(
+                frame, target_id, exclude_ids=MARKER_ACTIONS.keys()
+            )
+            visti = marker.last_ids
+            adesso = time.time()
+            azione = None
 
             with state_lock:
                 state["info"] = info
                 auto = state["auto"]
+                turning = state["turning"]
 
-                if info and info["id"] == 1:
-                    if tello.is_flying and not state["marker_1_turn_done"]:
-                        state["marker_1_turn_done"] = True
-                        should_turn_right = True
+                for mid in MARKER_ACTIONS:
+                    if mid in visti:
+                        seen_frames[mid] += 1
+                        last_seen[mid] = adesso
                     else:
-                        should_turn_right = False
+                        seen_frames[mid] = 0
 
-                    command = (0, 0, 0, 0)
-                elif info and info["id"] == 2:
-                    if tello.is_flying and not state["marker_2_turn_done"]:
-                        state["marker_2_turn_done"] = True
-                        should_turn_left = True
-                    else:
-                        should_turn_left = False
+                        if adesso - last_seen[mid] > MARKER_REARM_SECONDS:
+                            armed[mid] = True
 
-                    command = (0, 0, 0, 0)
-                else:
-                    should_turn_right = False
-                    should_turn_left = False
+                # le azioni dei marker agiscono solo in modalità auto
+                if auto:
+                    for mid in sorted(MARKER_ACTIONS):
+                        if armed[mid] and seen_frames[mid] >= MARKER_CONFIRM_FRAMES:
+                            azione = mid
+                            break
 
-                    if info is None or info["id"] != 1:
-                        state["marker_1_turn_done"] = False
+                if azione is not None and tello.is_flying and not turning:
+                    armed[azione] = False
+                    turning = True
+                    state["turning"] = True
+                    direzione, gradi, _ = MARKER_ACTIONS[azione]
+                    threading.Thread(
+                        target=turn, args=(direzione, gradi), daemon=True
+                    ).start()
 
-                    if info is None or info["id"] != 2:
-                        state["marker_2_turn_done"] = False
-
-                if (auto and info and info["id"] != 1) or (auto and info and info["id"] != 2):
+                # durante la rotazione niente comandi rc, per non sovrapporsi
+                if auto and info and not turning:
                     command = compute_command(info, state["area_target"])
-                elif not (auto and info and info["id"] == (1, 2)):
+                else:
                     command = (0, 0, 0, 0)
 
                 state["command"] = list(command)
 
-                if auto and tello.is_flying:
+                if auto and tello.is_flying and not turning:
                     tello.send_rc_control(*command)
 
-                if should_turn_right:
-                    tello.rotate_clockwise(MARKER_1_TURN_ANGLE)
-
-                if should_turn_left:
-                    tello.rotate_clockwise(MARKER_2_TURN_ANGLE)
-
             h, w = frame.shape[:2]
-            cv2.drawMarker(frame, (w // 2, h // 2), (0, 255, 0), cv2.MARKER_CROSS, 24, 2)
+            cv2.drawMarker(
+                frame, (w // 2, h // 2), (0, 255, 0), cv2.MARKER_CROSS, 24, 2
+            )
 
             if auto:
                 etichetta = "AUTO" if tello.is_flying else "AUTO (prova a terra)"
@@ -166,6 +202,28 @@ def vision_loop():
                     (0, 165, 255),
                     2,
                 )
+
+                if turning:
+                    cv2.putText(
+                        frame,
+                        "Rotazione in corso...",
+                        (10, 60),
+                        cv2.FONT_HERSHEY_SIMPLEX,
+                        0.7,
+                        (0, 165, 255),
+                        2,
+                    )
+                elif azione is not None and not tello.is_flying:
+                    nome = MARKER_ACTIONS[azione][2]
+                    cv2.putText(
+                        frame,
+                        f"Marker {azione}: ruoterebbe a {nome}",
+                        (10, 60),
+                        cv2.FONT_HERSHEY_SIMPLEX,
+                        0.7,
+                        (0, 165, 255),
+                        2,
+                    )
 
             ok, buf = cv2.imencode(".jpg", frame)
 
@@ -267,8 +325,6 @@ def set_auto():
     if data.get("enabled"):
         with state_lock:
             state["auto"] = True
-            state["marker_1_turn_done"] = False
-            state["marker_2_turn_done"] = False
     else:
         stop_auto()
 
