@@ -24,6 +24,8 @@ KP_UD = 50  # su/giù per centrare il marker in verticale
 KP_FWD = 60  # avanti/indietro per mantenere la distanza
 MARKER_1_TURN_ANGLE = 90  # gradi di rotazione verso destra al rilevamento del marker 1
 MARKER_2_TURN_ANGLE = 90  # gradi di rotazione verso sinistra al rilevamento del marker 2
+MARKER_3_FORWARD_DISTANCE = 100 # cm percorsi se rileva marker 3
+MARKER_4_BACKWARD_DISTANCE = 100 # cm percorsi se rileva marker 4
 MARKER_CONFIRM_FRAMES = 5  # frame consecutivi con il marker visibile prima di agire
 MARKER_REARM_SECONDS = (
     1.5  # il marker deve sparire per questo tempo prima di poter agire di nuovo
@@ -34,6 +36,8 @@ FLIP_VIDEO = True  # specchia il video prima del rilevamento: lascialo True solo
 MARKER_ACTIONS = {
     1: ("cw", MARKER_1_TURN_ANGLE, "destra"),
     2: ("ccw", MARKER_2_TURN_ANGLE, "sinistra"),
+    3: ("forward", MARKER_3_FORWARD_DISTANCE, "avanti"),
+    4: ("backward", MARKER_4_BACKWARD_DISTANCE, "dietro"),
 }
 DEADZONE = 0.08  # errori più piccoli di così vengono ignorati
 
@@ -93,17 +97,23 @@ def stop_auto():
         except Exception as exc:
             print("Errore stop:", exc)
 
-def turn(direzione, gradi):
-    """Ruota il drone. Il comando è bloccante, quindi gira in un thread a parte."""
-
+def fai_azione(tipo, valore):
+    """Esegue l'azione marker. Il comando è bloccante, quindi gira in un thread a parte."""
+    print("ESECUZIONE AZIONE:", tipo, valore)
     try:
         with lock:
-            if direzione == "cw":
-                tello.rotate_clockwise(gradi)
-            else:
-                tello.rotate_counter_clockwise(gradi)
+            tello.send_rc_control(0, 0, 0, 0)
+            time.sleep(0.2)
+            if tipo == "cw":
+                tello.rotate_clockwise(valore)
+            elif tipo == "ccw":
+                tello.rotate_counter_clockwise(valore)
+            elif tipo == "forward":
+                tello.move_forward(valore)
+            elif tipo == "backward":
+                tello.move_back(valore)
     except Exception as exc:
-        print("Errore rotazione:", exc)
+        print("Errore azione:", exc)
     finally:
         with state_lock:
             state["turning"] = False
@@ -167,12 +177,13 @@ def vision_loop():
                             break
 
                 if azione is not None and tello.is_flying and not turning:
+                    print("AZIONE ATTIVATA:", azione) #controllo
                     armed[azione] = False
                     turning = True
                     state["turning"] = True
-                    direzione, gradi, _ = MARKER_ACTIONS[azione]
+                    tipo, valore, _ = MARKER_ACTIONS[azione]
                     threading.Thread(
-                        target=turn, args=(direzione, gradi), daemon=True
+                        target=fai_azione, args=(tipo, valore), daemon=True
                     ).start()
 
                 # durante la rotazione niente comandi rc, per non sovrapporsi
@@ -215,15 +226,26 @@ def vision_loop():
                     )
                 elif azione is not None and not tello.is_flying:
                     nome = MARKER_ACTIONS[azione][2]
-                    cv2.putText(
-                        frame,
-                        f"Marker {azione}: ruoterebbe a {nome}",
-                        (10, 60),
-                        cv2.FONT_HERSHEY_SIMPLEX,
-                        0.7,
-                        (0, 165, 255),
-                        2,
-                    )
+                    if azione == 1 or azione==2:
+                        cv2.putText(
+                            frame,
+                            f"Marker {azione}: ruoterebbe a {nome}",
+                            (10, 60),
+                            cv2.FONT_HERSHEY_SIMPLEX,
+                            0.7,
+                            (0, 165, 255),
+                            2,
+                        )
+                    elif azione == 3:
+                        cv2.putText(
+                            frame,
+                            f"Marker {azione}: andrebbe {nome}",
+                            (10, 60),
+                            cv2.FONT_HERSHEY_SIMPLEX,
+                            0.7,
+                            (0, 165, 255),
+                            2,
+                        )
 
             ok, buf = cv2.imencode(".jpg", frame)
 
