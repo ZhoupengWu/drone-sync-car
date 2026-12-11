@@ -26,6 +26,8 @@ MARKER_1_TURN_ANGLE = 90  # gradi di rotazione verso destra al rilevamento del m
 MARKER_2_TURN_ANGLE = 90  # gradi di rotazione verso sinistra al rilevamento del marker 2
 MARKER_3_FORWARD_DISTANCE = 100 # cm percorsi se rileva marker 3
 MARKER_4_BACKWARD_DISTANCE = 100 # cm percorsi se rileva marker 4
+MARKER_5_UP_DISTANCE = 100
+MARKER_6_DOWN_DISTANCE = 100
 MARKER_CONFIRM_FRAMES = 5  # frame consecutivi con il marker visibile prima di agire
 MARKER_REARM_SECONDS = (
     1.5  # il marker deve sparire per questo tempo prima di poter agire di nuovo
@@ -38,6 +40,8 @@ MARKER_ACTIONS = {
     2: ("ccw", MARKER_2_TURN_ANGLE, "sinistra"),
     3: ("forward", MARKER_3_FORWARD_DISTANCE, "avanti"),
     4: ("backward", MARKER_4_BACKWARD_DISTANCE, "dietro"),
+    5: ("up", MARKER_5_UP_DISTANCE, "in alto"),
+    6: ("down", MARKER_6_DOWN_DISTANCE, "in basso")
 }
 DEADZONE = 0.08  # errori più piccoli di così vengono ignorati
 
@@ -58,7 +62,6 @@ state = {
     "turning": False,  # rotazione in corso (comando bloccante, eseguito in un thread)
 }
 latest_jpeg = None
-
 
 def clamp(valore):
     return max(-100, min(100, int(valore)))
@@ -112,6 +115,12 @@ def fai_azione(tipo, valore):
                 tello.move_forward(valore)
             elif tipo == "backward":
                 tello.move_back(valore)
+            elif tipo == "up":
+                tello.move_up(valore)
+            elif tipo == "down":
+                tello.move_down(valore)
+
+
     except Exception as exc:
         print("Errore azione:", exc)
     finally:
