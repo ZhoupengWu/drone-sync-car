@@ -59,7 +59,7 @@ state = {
     "area_target": None,
     "info": None,
     "command": [0, 0, 0, 0],
-    "turning": False,  # rotazione in corso (comando bloccante, eseguito in un thread)
+    "doing_action": False,  # rotazione in corso (comando bloccante, eseguito in un thread)
 }
 latest_jpeg = None
 
@@ -119,13 +119,15 @@ def fai_azione(tipo, valore):
                 tello.move_up(valore)
             elif tipo == "down":
                 tello.move_down(valore)
+            elif tipo == "land":
+                tello.land
 
 
     except Exception as exc:
         print("Errore azione:", exc)
     finally:
         with state_lock:
-            state["turning"] = False
+            state["doing_action"] = False
 
 def openBrowser():
     time.sleep(5)
@@ -166,7 +168,7 @@ def vision_loop():
             with state_lock:
                 state["info"] = info
                 auto = state["auto"]
-                turning = state["turning"]
+                doing_action = state["doing_action"]
 
                 for mid in MARKER_ACTIONS:
                     if mid in visti:
@@ -185,25 +187,25 @@ def vision_loop():
                             azione = mid
                             break
 
-                if azione is not None and tello.is_flying and not turning:
+                if azione is not None and tello.is_flying and not doing_action:
                     print("AZIONE ATTIVATA:", azione) #controllo
                     armed[azione] = False
-                    turning = True
-                    state["turning"] = True
+                    doing_action = True
+                    state["doing_action"] = True
                     tipo, valore, _ = MARKER_ACTIONS[azione]
                     threading.Thread(
                         target=fai_azione, args=(tipo, valore), daemon=True
                     ).start()
 
                 # durante la rotazione niente comandi rc, per non sovrapporsi
-                if auto and info and not turning:
+                if auto and info and not doing_action:
                     command = compute_command(info, state["area_target"])
                 else:
                     command = (0, 0, 0, 0)
 
                 state["command"] = list(command)
 
-                if auto and tello.is_flying and not turning:
+                if auto and tello.is_flying and not doing_action:
                     tello.send_rc_control(*command)
 
             h, w = frame.shape[:2]
@@ -223,7 +225,7 @@ def vision_loop():
                     2,
                 )
 
-                if turning:
+                if doing_action:
                     cv2.putText(
                         frame,
                         "Rotazione in corso...",
